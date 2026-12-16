@@ -39,6 +39,9 @@ jobs:
           java-version: 21
           cache: gradle
       - uses: android-actions/setup-android@v3
+        with:
+          # the action's default list still includes the retired 'tools' package
+          packages: platform-tools platforms;android-37
       - name: Install dependencies
         run: npm ci
       - name: Build web bundle and sync into Android project
