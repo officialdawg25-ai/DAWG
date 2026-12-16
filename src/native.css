@@ -1,0 +1,52 @@
+/* ───────────── Safe areas, native-app polish, offline state, brand marks ─────────────
+   --safe-area-inset-* are injected by Capacitor on Android (SystemBars.insetsHandling = css);
+   env() covers iOS and notched browsers (viewport-fit=cover). Both are 0 on ordinary desktops. */
+:root{
+  --sat:var(--safe-area-inset-top,env(safe-area-inset-top,0px));
+  --sab:var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px));
+  --sal:var(--safe-area-inset-left,env(safe-area-inset-left,0px));
+  --sar:var(--safe-area-inset-right,env(safe-area-inset-right,0px));
+}
+.store-shell{min-height:100vh;min-height:100dvh}
+
+/* Header grows by the status-bar inset instead of sliding underneath it. */
+.store-header{box-sizing:content-box;padding-top:var(--sat);padding-left:max(5.2%,var(--sal));padding-right:max(5.2%,var(--sar))}
+.home-shell>.store-header.store-header-overlay{width:auto}
+.store-header .wordmark,.home-shell>.store-header.store-header-overlay .wordmark{top:calc(50% + var(--sat) / 2)}
+.store-notice{top:calc(120px + var(--sat))}
+.modal-backdrop{padding:max(20px,calc(var(--sat) + 12px)) max(20px,var(--sar)) max(20px,calc(var(--sab) + 12px)) max(20px,var(--sal))}
+.admin-modal{max-height:calc(100dvh - var(--sat) - var(--sab) - 40px)}
+.store-footer{padding-bottom:var(--sab)}
+@media(max-width:720px){
+  .store-header,.home-shell>.store-header.store-header-overlay{padding-left:max(4%,var(--sal));padding-right:max(4%,var(--sar))}
+  .store-header .store-nav{top:calc(68px + var(--sat))}
+  .store-notice{top:calc(105px + var(--sat))}
+}
+
+/* Brand word art (white artwork used as a mask so it follows the header's text colour). */
+.wordmark.wordmark-art{display:block;width:118px;height:15px;font-size:0;letter-spacing:0;color:inherit;background:currentColor;-webkit-mask:url(/brand/dawg-wordmark.png) center/contain no-repeat;mask:url(/brand/dawg-wordmark.png) center/contain no-repeat}
+.footer-brand .wordmark.wordmark-art{width:150px;height:19px;position:static;transform:none}
+@media(max-width:720px){.wordmark.wordmark-art{width:96px;height:12px}}
+
+/* Offline banner */
+.offline-banner{position:fixed;left:0;right:0;bottom:0;z-index:45;display:flex;align-items:center;justify-content:center;gap:8px;padding:10px max(16px,var(--sar)) calc(var(--sab) + 10px) max(16px,var(--sal));background:#2a2a24;color:#f1f1ea;font-size:11px;line-height:1.5;letter-spacing:.02em;text-align:center;box-shadow:0 -6px 20px #0002}
+.offline-banner svg{flex-shrink:0}
+
+/* Account deletion */
+.danger-zone{max-width:700px;margin-top:28px;border-top:1px solid var(--line);padding-top:20px}
+.danger-zone h2{font:700 15px Manrope,sans-serif;margin:0 0 6px}
+.danger-zone p{font-size:11px;line-height:1.7;color:#6c6c63;margin:0 0 12px}
+.button-danger{display:inline-flex;align-items:center;gap:8px;border:1px solid #a33b2b;background:transparent;color:#a33b2b;padding:11px 14px;font-size:11px}
+.button-danger:hover{background:#a33b2b;color:#fff}
+
+/* Native shell: behave like an app, not a web page. */
+.is-native body{-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;overscroll-behavior-y:none}
+.is-native button,.is-native .wordmark,.is-native nav,.is-native img{-webkit-user-select:none;user-select:none}
+.is-native input,.is-native textarea,.is-native [contenteditable]{-webkit-user-select:text;user-select:text}
+.is-native .store-header{position:sticky;top:0;z-index:30;background:var(--paper)}
+.is-native .home-shell>.store-header.store-header-overlay{position:absolute;top:0}
+.is-native .header-icon,.is-native .mobile-menu-trigger{min-width:40px;min-height:44px}
+@media(max-width:400px){
+  .wordmark.wordmark-art{width:80px;height:10px}
+  .store-header .header-actions{gap:4px}
+}

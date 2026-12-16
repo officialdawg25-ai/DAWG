@@ -3,10 +3,17 @@ import {
   ArrowLeft, ArrowRight, ArrowUpRight, Check,
   UserRound, Menu, Minus, Plus, Search, ShieldCheck, ShoppingBag,
   SlidersHorizontal, X, LogOut, Package, Settings, LayoutDashboard, Shirt,
-  Layers3, Truck, CreditCard, LoaderCircle, Image as ImageIcon, Save, Eye
+  Layers3, Truck, CreditCard, LoaderCircle, Image as ImageIcon, Save, Eye, Trash2, WifiOff
 } from "lucide-react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, supabaseConfigured } from "./lib/supabase";
+import { authRedirectUrl } from "./native/platform";
+import { readStored, writeStored } from "./native/storage";
+import { haptics, useBackButton, useOnline } from "./native/hooks";
+import { setStatusBarForSurface } from "./native/bootstrap";
+
+const CATALOGUE_CACHE_KEY = "dawg-catalogue-cache";
+type CatalogueCache = { savedAt: number; collections: Collection[]; products: Product[] };
 
 type Collection = { id: string; slug: string; name: string; description: string | null; image_url: string | null; art_media_url: string | null; art_media_type: "image" | "video" | null; banner_media_url: string | null; banner_headline: string | null; banner_subtitle: string | null; banner_alignment: "left" | "center" | "right"; story_title: string | null; story_content: string | null; status: string; sort_order: number };
 type Product = { id: string; slug: string; name: string; description: string | null; collection_id: string | null; target_gender: "men" | "women" | "unisex"; status: string; price_cents: number; compare_at_price_cents: number | null; currency: string; image_url: string | null; sku: string | null; featured: boolean; has_variants: boolean; published_at: string | null; product_variants?: Variant[]; collections?: Collection | null };
@@ -37,14 +44,15 @@ function slugify(s: string) { return s.toLowerCase().trim().replace(/[^a-z0-9]+/
 export default function App() {
   const [route, setRoute] = useState<Route>(() => parseRoute());
   const [session, setSession] = useState<Session | null>(null);
-  const [collections, setCollections] = useState<Collection[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [cart, setCart] = useState<CartLine[]>(() => { try { return JSON.parse(localStorage.getItem("dawg-cart") || "[]"); } catch { return []; } });
+  const [collections, setCollections] = useState<Collection[]>(() => readStored<CatalogueCache | null>(CATALOGUE_CACHE_KEY, null)?.collections || []);
+  const [products, setProducts] = useState<Product[]>(() => readStored<CatalogueCache | null>(CATALOGUE_CACHE_KEY, null)?.products || []);
+  const [cart, setCart] = useState<CartLine[]>(() => readStored<CartLine[]>("dawg-cart", []));
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState("");
   const [mobileMenu, setMobileMenu] = useState(false);
-  const [authMode, setAuthMode] = useState<"signin" | "signup" | "reset">("signin");
+  const [authMode, setAuthMode] = useState<"signin" | "signup" | "reset" | "update">("signin");
+  const [scrolledPastHero, setScrolledPastHero] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -101,6 +109,8 @@ export default function App() {
     ]);
     if (c.error) console.warn("DAWG collections query:", c.error.message);
     if (p.error) console.warn("DAWG products query:", p.error.message);
+    // Network failure (e.g. offline in the app): keep showing the last good catalogue instead of blanking it.
+    if (c.error && p.error) { setLoading(false); return; }
     const productRows = (p.data || []) as Omit<Product, "product_variants">[];
     const ids = productRows.map(product => product.id);
     let variantRows: (Variant & { available?: boolean })[] = [];
@@ -122,8 +132,12 @@ export default function App() {
         }));
       }
     }
-    setCollections((c.data || []) as Collection[]);
-    setProducts(productRows.map(product => ({ ...product, product_variants: variantRows.filter(variant => variant.product_id === product.id) })) as Product[]);
+    const nextCollections = (c.data || []) as Collection[];
+    const nextProducts = productRows.map(product => ({ ...product, product_variants: variantRows.filter(variant => variant.product_id === product.id) })) as Product[];
+    setCollections(nextCollections);
+    setProducts(nextProducts);
+    // Only the public catalogue is cached on the device; staff drafts are never persisted.
+    if (!forAdmin && !c.error && !p.error) writeStored(CATALOGUE_CACHE_KEY, { savedAt: Date.now(), collections: nextCollections, products: nextProducts } satisfies CatalogueCache);
     setLoading(false);
   }, []);
 
@@ -140,8 +154,9 @@ export default function App() {
     window.addEventListener("hashchange", onHash);
     if (supabase) {
       supabase.auth.getSession().then(async ({ data }) => { setSession(data.session); const allowed = await checkAdmin(data.session?.user.id); await refreshCatalogue(allowed); });
-      const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => {
+      const { data: listener } = supabase.auth.onAuthStateChange((event, next) => {
         setSession(next);
+        if (event === "PASSWORD_RECOVERY") { setPassword(""); setAuthMode("update"); setAuthOpen(true); }
         window.setTimeout(async () => { const allowed = await checkAdmin(next?.user.id); await refreshCatalogue(allowed); }, 0);
       });
       void refreshCatalogue();
@@ -151,7 +166,31 @@ export default function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, [checkAdmin, refreshCatalogue]);
 
-  useEffect(() => { localStorage.setItem("dawg-cart", JSON.stringify(cart)); }, [cart]);
+  useEffect(() => { writeStored("dawg-cart", cart); }, [cart]);
+  useEffect(() => {
+    const onNotice = (e: Event) => setNotice(String((e as CustomEvent).detail || ""));
+    window.addEventListener("dawg:notice", onNotice);
+    return () => window.removeEventListener("dawg:notice", onNotice);
+  }, []);
+  const online = useOnline(() => { void refreshCatalogue(isAdmin); });
+  // Status-bar icons: light over the dark homepage hero, dark over the paper-coloured pages.
+  useEffect(() => {
+    if (route.page !== "home") { setScrolledPastHero(true); return; }
+    const onScroll = () => setScrolledPastHero(window.scrollY > window.innerHeight * 0.8);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [route.page]);
+  useEffect(() => { setStatusBarForSurface(!scrolledPastHero); }, [scrolledPastHero]);
+  useBackButton(() => {
+    if (authOpen) { setAuthOpen(false); return true; }
+    if (productEditor) { setProductEditor(false); return true; }
+    if (collectionEditor) { setCollectionEditor(false); return true; }
+    if (mobileMenu) { setMobileMenu(false); return true; }
+    if (notice) { setNotice(""); return true; }
+    if (route.page !== "home") { if (window.history.length > 1) window.history.back(); else go("home"); return true; }
+    return false;
+  });
   useEffect(() => {
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const update = () => setReduceMotion(mq.matches);
@@ -202,13 +241,16 @@ export default function App() {
     setBusy(true); setNotice("");
     try {
       if (authMode === "signup") {
-        const { error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: fullName.trim() }, emailRedirectTo: window.location.origin + "/#/account" } });
+        const { error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: fullName.trim() }, emailRedirectTo: authRedirectUrl("signup") } });
         if (error) throw error;
         setNotice("Account request received. Check your email if confirmation is enabled."); setAuthOpen(false);
       } else if (authMode === "reset") {
-        const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin + "/#/account" });
+        const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: authRedirectUrl("recovery") });
         if (error) throw error;
         setNotice("If the email is registered, a password-reset link will be sent."); setAuthOpen(false);
+      } else if (authMode === "update") {
+        const { error } = await supabase.auth.updateUser({ password }); if (error) throw error;
+        setPassword(""); setAuthOpen(false); setAuthMode("signin"); setNotice("Your password has been updated."); haptics.success();
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email, password }); if (error) throw error;
         setAuthOpen(false); setNotice("Signed in successfully.");
@@ -216,10 +258,30 @@ export default function App() {
     } catch (err) { setNotice(err instanceof Error ? err.message : "Authentication could not be completed."); }
     finally { setBusy(false); }
   }
+  async function deleteAccount() {
+    if (!supabase || !session) return;
+    const confirmed = window.confirm("Permanently delete your DAWG account? This removes your sign-in and profile and cannot be undone.");
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      const { error } = await supabase.functions.invoke("delete-account", { method: "POST" });
+      if (error) {
+        // Surface the function's own explanation (e.g. staff account, order history) rather than a generic HTTP error.
+        const body = await (error as { context?: Response }).context?.json?.().catch(() => null);
+        throw new Error(body?.error || error.message);
+      }
+      await supabase.auth.signOut({ scope: "local" });
+      setSession(null); setIsAdmin(false); setCart([]); go("home");
+      setNotice("Your account has been deleted.");
+    } catch (err) {
+      haptics.warning();
+      setNotice(err instanceof Error ? err.message : "Account deletion could not be completed. Please contact the store team.");
+    } finally { setBusy(false); }
+  }
   async function signOut() { if (supabase) await supabase.auth.signOut(); setSession(null); setIsAdmin(false); go("home"); }
   function openAuth(mode: "signin" | "signup" | "reset" = "signin") { setAuthMode(mode); setAuthOpen(true); }
   function addToCart(product: Product, variant?: Variant) {
-    if (!variant) { setNotice("This product has no available inventory variant. Please contact the store team."); return; }
+    if (!variant) { haptics.warning(); setNotice("This product has no available inventory variant. Please contact the store team."); return; }
     if (variant?.available === false || (variant?.available === undefined && variant?.track_inventory && variant.stock_on_hand < 1)) { setNotice("This variant is currently out of stock."); return; }
     setCart(old => {
       const key = variant?.id || product.id;
@@ -227,6 +289,7 @@ export default function App() {
       if (existing) return old.map(line => (line.variant?.id || line.product.id) === key ? { ...line, quantity: Math.min(line.quantity + 1, variant?.track_inventory ? variant.stock_on_hand : 99) } : line);
       return [...old, { product, variant, quantity: 1 }];
     });
+    haptics.success();
     setNotice(`${product.name} added to your bag.`);
   }
   function updateQty(key: string, quantity: number) {
@@ -392,9 +455,10 @@ export default function App() {
   }
 
   return <div className={route.page === "home" ? "store-shell home-shell" : "store-shell"}>
+    {!online && <div className="offline-banner" role="status"><WifiOff size={14}/> You're offline — showing the last saved catalogue. Changes will sync when you reconnect.</div>}
     <header className={`store-header ${route.page === "home" ? "store-header-overlay" : ""}`}>
       <button className="mobile-menu-trigger" aria-label="Toggle navigation" onClick={() => setMobileMenu(v => !v)}>{mobileMenu ? <X/> : <Menu/>}</button>
-      <a className="wordmark" href="#/home" aria-label="DAWG Clothing home">DAWG<span>®</span></a>
+      <a className="wordmark wordmark-art" href="#/home" aria-label="DAWG Clothing home"/>
       <nav className={mobileMenu ? "store-nav nav-open" : "store-nav"} aria-label="Main navigation">
         <button onClick={() => go("shop")}>Shop all</button><button onClick={() => go("collections")}>Collections</button><button onClick={() => go("shop")}>New arrivals</button><button onClick={() => go("story")}>The mindset</button>
       </nav>
@@ -457,7 +521,7 @@ export default function App() {
 
       {route.page === "bag" && <section className="page-section section-pad"><div className="page-intro"><p className="eyebrow">YOUR SELECTION</p><h1>Your <em>bag.</em></h1><p>Every piece starts with a decision.</p></div>{cart.length ? <div className="cart-layout"><div className="cart-lines">{cart.map(line => { const key = line.variant?.id || line.product.id; const price = line.variant?.price_cents ?? line.product.price_cents; return <div className="cart-line" key={key}><div className="cart-thumb">{line.product.image_url ? <img src={line.product.image_url} alt=""/> : <span>D.</span>}</div><div className="cart-line-info"><button className="cart-product-name" onClick={() => go("product", line.product.slug)}>{line.product.name}</button><span>{[line.variant?.size, line.variant?.colour].filter(Boolean).join(" / ") || "Standard"}</span><strong>{money(price, line.product.currency)}</strong><div className="qty-control"><button aria-label="Decrease quantity" onClick={() => updateQty(key, line.quantity - 1)}><Minus size={13}/></button><span>{line.quantity}</span><button aria-label="Increase quantity" onClick={() => updateQty(key, line.quantity + 1)} disabled={Boolean(line.variant?.track_inventory && line.quantity >= line.variant.stock_on_hand)}><Plus size={13}/></button></div></div><button className="remove-line" onClick={() => updateQty(key, 0)} aria-label="Remove item"><X size={16}/></button></div>; })}</div><aside className="cart-summary"><p className="eyebrow">ORDER SUMMARY</p><div><span>Subtotal</span><strong>{money(cartTotal)}</strong></div><div><span>Shipping</span><span>Calculated at checkout</span></div><div className="summary-total"><span>Total</span><strong>{money(cartTotal)}</strong></div><button className="button-dark checkout-button" onClick={() => { setNotice("Checkout is not yet enabled: payment-provider credentials and server-side payment verification must be configured before collecting money."); }}>Continue to checkout <ArrowRight size={16}/></button><p className="checkout-hint">No payment will be collected until a verified provider is connected.</p><button className="text-link" onClick={() => go("shop")}>Continue shopping</button></aside></div> : <div className="empty-catalogue"><span className="empty-mark"><ShoppingBag size={26}/></span><div><p className="eyebrow">NOTHING IN THE BAG</p><h3>Make your first move.</h3><p>Your selected pieces will live here.</p></div><button className="button-outline-dark" onClick={() => go("shop")}>Explore the store <ArrowRight size={15}/></button></div>}</section>}
 
-      {route.page === "account" && <section className="account-page section-pad"><p className="eyebrow">YOUR DAWG ACCOUNT</p><h1>Your space.<br/><em>Your journey.</em></h1>{session ? <div className="account-panel"><div className="account-avatar">{(session.user.user_metadata?.full_name || session.user.email || "D").toString().slice(0,1).toUpperCase()}</div><div><h2>{String(session.user.user_metadata?.full_name || "DAWG member")}</h2><p>{session.user.email}</p><span className="status-pill"><Check size={13}/> Authenticated account</span></div><button className="button-outline-dark" onClick={signOut}><LogOut size={15}/> Sign out</button>{isAdmin && <button className="button-dark" onClick={() => go("admin")}><LayoutDashboard size={15}/> Open store admin</button>}</div> : <div className="account-panel"><p>Sign in or create an account to manage your details and future orders.</p><button className="button-dark" onClick={() => openAuth("signin")}>Sign in <ArrowRight size={15}/></button><button className="button-outline-dark" onClick={() => openAuth("signup")}>Create account</button></div>}</section>}
+      {route.page === "account" && <section className="account-page section-pad"><p className="eyebrow">YOUR DAWG ACCOUNT</p><h1>Your space.<br/><em>Your journey.</em></h1>{session ? <div className="account-panel"><div className="account-avatar">{(session.user.user_metadata?.full_name || session.user.email || "D").toString().slice(0,1).toUpperCase()}</div><div><h2>{String(session.user.user_metadata?.full_name || "DAWG member")}</h2><p>{session.user.email}</p><span className="status-pill"><Check size={13}/> Authenticated account</span></div><button className="button-outline-dark" onClick={signOut}><LogOut size={15}/> Sign out</button>{isAdmin && <button className="button-dark" onClick={() => go("admin")}><LayoutDashboard size={15}/> Open store admin</button>}</div> : null}{session && <div className="danger-zone"><h2>Delete account</h2><p>Permanently remove your DAWG account, profile and saved details. Accounts with order history are closed by the store team, because those records must be kept.</p><button className="button-danger" onClick={deleteAccount} disabled={busy}><Trash2 size={14}/> {busy ? "Deleting…" : "Delete my account"}</button></div>}{session ? null : <div className="account-panel"><p>Sign in or create an account to manage your details and future orders.</p><button className="button-dark" onClick={() => openAuth("signin")}>Sign in <ArrowRight size={15}/></button><button className="button-outline-dark" onClick={() => openAuth("signup")}>Create account</button></div>}</section>}
 
       {route.page === "admin" && <section className="admin-page section-pad">{isAdmin ? <><div className="admin-title-row"><div><p className="eyebrow">DAWG COMMERCE</p><h1>Store <em>management.</em></h1><p>Manage the catalogue and store operations from one place.</p></div><span className="admin-verified"><ShieldCheck size={15}/> Authorised staff</span></div><div className="admin-layout"><aside className="admin-nav">{([{id:"overview",label:"Overview",icon:LayoutDashboard},{id:"hero",label:"Storefront hero",icon:ImageIcon},{id:"products",label:"Products",icon:Shirt},{id:"collections",label:"Collections",icon:Layers3},{id:"orders",label:"Orders",icon:Package},{id:"settings",label:"Store setup",icon:Settings}] as const).map(item => <button key={item.id} className={adminTab === item.id ? "selected" : ""} onClick={() => setAdminTab(item.id)}><item.icon size={17}/>{item.label}</button>)}</aside><div className="admin-content">
         {adminTab === "overview" && <><div className="admin-welcome"><p className="eyebrow">STORE STATUS</p><h2>Built on the right foundations.</h2><p>Product and collection management are connected to Supabase. Payments and fulfilment remain disabled until their providers are configured and verified.</p></div><div className="admin-metrics"><div><span>Published products</span><strong>{products.length}</strong></div><div><span>Collections</span><strong>{collections.length}</strong></div><div><span>Items in active bag sessions</span><strong>—</strong><small>Not an order metric</small></div></div><div className="admin-callout"><CreditCard size={19}/><div><strong>Payments not configured</strong><p>Do not accept live orders until server-side checkout, provider credentials, webhook verification and reconciliation are implemented.</p></div></div><button className="button-dark" onClick={() => { setAdminTab("products"); startProduct(); }}><Plus size={16}/> Add a product</button></>}
@@ -469,9 +533,9 @@ export default function App() {
       </div></div></> : <div className="admin-denied"><ShieldCheck size={30}/><p className="eyebrow">RESTRICTED AREA</p><h1>Authorised people<br/><em>only.</em></h1><p>This portal requires a signed-in account with an explicitly assigned DAWG staff role. A customer account alone does not grant access.</p><button className="button-dark" onClick={() => session ? go("account") : openAuth("signin")}>{session ? "Return to account" : "Sign in"} <ArrowRight size={15}/></button><p className="admin-setup-note">Initial owner access must be granted securely in Supabase after the owner account is created.</p></div>}</section>}
     </main>
 
-    <footer className="store-footer"><div className="footer-main"><div className="footer-brand"><a className="wordmark" href="#/home">DAWG<span>®</span></a><p>Success is earned &amp; not given.</p><small>Drive. Ambition. Work. Growth.</small></div><div className="footer-links"><div><strong>THE STORE</strong><button onClick={() => go("shop")}>Shop all</button><button onClick={() => go("collections")}>Collections</button><button onClick={() => go("bag")}>Your bag</button></div><div><strong>THE BRAND</strong><button onClick={() => go("story")}>The mindset</button><button onClick={() => openAuth("signup")}>Create account</button><button onClick={() => go("admin")}>Store administration</button></div><div><strong>HELP &amp; INFORMATION</strong><span>Shipping information to be configured</span><span>Returns policy to be configured</span><span>Contact details to be configured</span></div></div></div><div className="footer-bottom"><span>© {new Date().getFullYear()} DAWG CLOTHING</span><span>SUCCESS IS EARNED &amp; NOT GIVEN.</span><button onClick={() => go("admin")}>STAFF ACCESS <ArrowUpRight size={12}/></button></div></footer>
+    <footer className="store-footer"><div className="footer-main"><div className="footer-brand"><a className="wordmark wordmark-art" href="#/home" aria-label="DAWG Clothing home"/><p>Success is earned &amp; not given.</p><small>Drive. Ambition. Work. Growth.</small></div><div className="footer-links"><div><strong>THE STORE</strong><button onClick={() => go("shop")}>Shop all</button><button onClick={() => go("collections")}>Collections</button><button onClick={() => go("bag")}>Your bag</button></div><div><strong>THE BRAND</strong><button onClick={() => go("story")}>The mindset</button><button onClick={() => openAuth("signup")}>Create account</button><button onClick={() => go("admin")}>Store administration</button></div><div><strong>HELP &amp; INFORMATION</strong><span>Shipping information to be configured</span><span>Returns policy to be configured</span><span>Contact details to be configured</span></div></div></div><div className="footer-bottom"><span>© {new Date().getFullYear()} DAWG CLOTHING</span><span>SUCCESS IS EARNED &amp; NOT GIVEN.</span><button onClick={() => go("admin")}>STAFF ACCESS <ArrowUpRight size={12}/></button></div></footer>
 
-    {authOpen && <div className="modal-backdrop" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) setAuthOpen(false); }}><section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title"><button className="modal-close" onClick={() => setAuthOpen(false)} aria-label="Close"><X size={19}/></button><span className="modal-monogram">D.</span><p className="eyebrow">WELCOME TO DAWG</p><h2 id="auth-title">{authMode === "signup" ? "Create your account." : authMode === "reset" ? "Reset your password." : "Welcome back."}</h2><p className="modal-description">{authMode === "signup" ? "Your next chapter starts with a decision." : authMode === "reset" ? "We'll send a reset link if your account exists." : "Sign in to continue your journey."}</p><form onSubmit={handleAuth}>{authMode === "signup" && <label>Full name<input required value={fullName} onChange={e => setFullName(e.target.value)} autoComplete="name" maxLength={100}/></label>}<label>Email address<input required type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email"/></label>{authMode !== "reset" && <label>Password<input required type="password" minLength={8} value={password} onChange={e => setPassword(e.target.value)} autoComplete={authMode === "signup" ? "new-password" : "current-password"}/></label>}<button className="button-dark auth-submit" disabled={busy}>{busy ? "Please wait…" : authMode === "signup" ? "Create account" : authMode === "reset" ? "Send reset link" : "Sign in"} <ArrowRight size={15}/></button></form><div className="auth-switch">{authMode === "signin" ? <><button onClick={() => setAuthMode("signup")}>Create an account</button><button onClick={() => setAuthMode("reset")}>Forgot password?</button></> : <button onClick={() => setAuthMode("signin")}>Back to sign in</button>}</div>{!supabaseConfigured && <p className="setup-warning">Supabase credentials are not configured in this deployment. Account actions are unavailable.</p>}</section></div>}
+    {authOpen && <div className="modal-backdrop" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) setAuthOpen(false); }}><section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title"><button className="modal-close" onClick={() => setAuthOpen(false)} aria-label="Close"><X size={19}/></button><span className="modal-monogram">D.</span><p className="eyebrow">WELCOME TO DAWG</p><h2 id="auth-title">{authMode === "signup" ? "Create your account." : authMode === "reset" ? "Reset your password." : authMode === "update" ? "Choose a new password." : "Welcome back."}</h2><p className="modal-description">{authMode === "signup" ? "Your next chapter starts with a decision." : authMode === "reset" ? "We'll send a reset link if your account exists." : authMode === "update" ? "Set a new password for your account." : "Sign in to continue your journey."}</p><form onSubmit={handleAuth}>{authMode === "signup" && <label>Full name<input required value={fullName} onChange={e => setFullName(e.target.value)} autoComplete="name" maxLength={100}/></label>}{authMode !== "update" && <label>Email address<input required type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email"/></label>}{authMode !== "reset" && <label>Password<input required type="password" minLength={8} value={password} onChange={e => setPassword(e.target.value)} autoComplete={authMode === "signup" || authMode === "update" ? "new-password" : "current-password"}/></label>}<button className="button-dark auth-submit" disabled={busy}>{busy ? "Please wait…" : authMode === "signup" ? "Create account" : authMode === "reset" ? "Send reset link" : authMode === "update" ? "Update password" : "Sign in"} <ArrowRight size={15}/></button></form><div className="auth-switch">{authMode === "update" ? null : authMode === "signin" ? <><button onClick={() => setAuthMode("signup")}>Create an account</button><button onClick={() => setAuthMode("reset")}>Forgot password?</button></> : <button onClick={() => setAuthMode("signin")}>Back to sign in</button>}</div>{!supabaseConfigured && <p className="setup-warning">Supabase credentials are not configured in this deployment. Account actions are unavailable.</p>}</section></div>}
 
     {productEditor && <div className="modal-backdrop" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) setProductEditor(false); }}><section className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="product-editor-title"><div className="admin-modal-heading"><div><p className="eyebrow">CATALOGUE MANAGEMENT</p><h2 id="product-editor-title">{editingProduct ? "Edit product" : "Create product"}</h2></div><button className="modal-close inline-close" onClick={() => setProductEditor(false)} aria-label="Close"><X size={19}/></button></div><form onSubmit={saveProduct} className="admin-form"><label>Product name<input required value={productName} onChange={e => setProductName(e.target.value)} maxLength={140}/></label><label>Description<textarea rows={4} value={productDescription} onChange={e => setProductDescription(e.target.value)} maxLength={5000}/></label><div className="form-two"><label>Price (ZAR)<input required type="number" min="0" step="0.01" value={productPrice} onChange={e => setProductPrice(e.target.value)}/></label><label>SKU<input value={productSku} onChange={e => setProductSku(e.target.value)} maxLength={100}/></label></div><div className="form-two"><label>Collection<select value={productCollection} onChange={e => setProductCollection(e.target.value)}><option value="">No collection</option>{collections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label>Shop audience<select value={productGender} onChange={e => setProductGender(e.target.value as "men" | "women" | "unisex")}><option value="men">Men</option><option value="women">Women</option><option value="unisex">Unisex</option></select></label></div><label>Product image<input type="url" placeholder="https://…" value={productImage} onChange={e => setProductImage(e.target.value)}/><span className="field-hint">Or upload a product image (max 8 MB).</span><input type="file" accept="image/*" onChange={e => void uploadProductImage(e.target.files?.[0])} disabled={!supabase || uploading}/>{uploading && <span className="field-hint">Uploading image…</span>}{productImage && <img className="upload-preview" src={productImage} alt="Product preview"/>}</label><div className="form-three"><label>Variant size (optional)<input placeholder="Leave blank for no size option" value={productSize} onChange={e => setProductSize(e.target.value)} maxLength={40}/></label><label>Variant colour (optional)<input placeholder="Leave blank for no colour option" value={productColour} onChange={e => setProductColour(e.target.value)} maxLength={40}/></label><label>Stock<input type="number" min="0" step="1" value={productStock} onChange={e => setProductStock(e.target.value)}/></label></div><label className="admin-featured-toggle"><input type="checkbox" checked={productFeatured} onChange={e=>setProductFeatured(e.target.checked)}/> Feature this product on the storefront home rail <span className="field-hint">Featured products appear in the horizontally swipeable home edit.</span></label><label>Publication status<select value={productStatus} onChange={e => setProductStatus(e.target.value as "draft" | "active")}><option value="draft">Draft — not public</option><option value="active">Publish product</option></select></label><p className="field-hint">Only publish products with confirmed prices, real imagery, accurate sizing and a fulfilment plan. Payment collection is not enabled yet.</p><div className="admin-form-actions"><button type="button" className="button-outline-dark" onClick={() => setProductEditor(false)}>Cancel</button><button className="button-dark" disabled={busy || uploading}>{busy ? "Saving…" : "Save product"} <Check size={15}/></button></div></form></section></div>}
 
