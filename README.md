@@ -5,7 +5,7 @@ DAWG Clothing is a premium editorial fashion storefront built on React, TypeScri
 **Brand motto:** “Success is earned & not given.”  
 **Philosophy:** Drive. Ambition. Work. Growth.
 
-> This implementation is on the feature branch `feature/dawg-clothing-commerce`. The repository's `main` branch still contains the existing DAWG community application. Do not merge or deploy the clothing store over the current application until the intended product direction is confirmed and the pull request is reviewed.
+> The clothing storefront is on `main` (it superseded `feature/dawg-clothing-commerce`). Engineering status against the UES-360 standard: [docs/UES-360-DAWG.md](docs/UES-360-DAWG.md).
 
 ## Current scope
 
@@ -28,7 +28,8 @@ Requirements: Node.js 20.19+ or 22.12+ and npm.
 4. Set `VITE_SUPABASE_ANON_KEY` to the publishable key (or legacy anon key).
 5. Run `npm run dev`.
 6. Run `npm run typecheck`.
-7. Run `npm run build`.
+7. Run `npm test`.
+8. Run `npm run build`.
 
 Never place a Supabase `service_role` or secret key in a `VITE_` variable. Values prefixed with `VITE_` are exposed to the browser.
 
