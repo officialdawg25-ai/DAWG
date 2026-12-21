@@ -55,3 +55,9 @@ Note: supabase-js retries GET requests that return 503 or 520 three times, which
 
 ## Rollback
 Revert this branch's commit. There is no data migration, and stored bags stay compatible (same `dawg-cart` key and shape).
+
+## Second pass (2026-12-21)
+
+- **D-04 password reset (done):** the emailed link now opens "Choose a new password", which saves with `updateUser`. Reset and sign-up links redirect to the site root (`/`), because Supabase appends its own `#access_token=…` fragment and a `/#/account` redirect broke it. Browser check `tests/e2e/storefront.cjs` §6: FAIL before, PASS after (12/12). **Needs:** the site's root URL in Supabase Auth → URL configuration → Redirect URLs (usually already the Site URL); this could not be checked because the DAWG project is not reachable from this session.
+- **D-06 / D-07 (written, NOT applied):** `supabase/migrations/20261221120000_close_discount_and_media_listing.sql` makes discount codes staff-only and stops anonymous listing of the three public media buckets (public image URLs keep working). Verified on a local replay of all 11 migrations (PostgreSQL 16, platform stubs from Learnora's CI) with `supabase/tests/close_listing.sql`: fails before (`anon read 1 discount codes`), passes after. It must be applied through the DAWG project's own migration process.
+- **Checkout / payments:** still not implemented. It needs database access to the DAWG project and payment-provider credentials; the store keeps its honest "Checkout is not yet enabled" state.
