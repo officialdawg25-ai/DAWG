@@ -1,0 +1,14 @@
+{
+  "name": "DAWG Clothing",
+  "short_name": "DAWG",
+  "description": "Premium essentials for those who move with purpose. Success is earned & not given.",
+  "start_url": "/#/home",
+  "display": "standalone",
+  "background_color": "#11110f",
+  "theme_color": "#171715",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

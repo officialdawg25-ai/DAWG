@@ -67,7 +67,7 @@ async function page(browser, { fail = false, cart } = {}) {
     await t.pg.waitForTimeout(1500);
     const title = await t.pg.locator('#auth-title').textContent().catch(() => null);
     check('reset link opens "Choose a new password"', title === 'Choose a new password.', String(title));
-    if (title) { await t.pg.locator('[role="dialog"] input[type="password"]').fill('n3w-passw0rd'); await t.pg.getByRole('button', { name: /save new password/i }).click(); await t.pg.waitForTimeout(800); }
+    if (title) { await t.pg.locator('[role="dialog"] input[type="password"]').fill('n3w-passw0rd'); await t.pg.getByRole('button', { name: /update password/i }).click(); await t.pg.waitForTimeout(800); }
     const put = t.authCalls.find(c => c.method === 'PUT');
     check('new password is sent with updateUser', !!put && /n3w-passw0rd/.test(put.body || ''), put ? 'PUT /auth/v1/user' : 'no PUT');
     check('reset flow: no page errors', t.errors.length === 0, t.errors[0] || ''); await t.ctx.close(); }

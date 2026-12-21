@@ -18,9 +18,13 @@ DAWG Clothing is a premium editorial fashion storefront built on React, TypeScri
 - Initial collection records: KENN, GRIT, IVY, ROAM, HOWL.
 - Architecture and launch blockers: [docs/DAWG-CLOTHING-ARCHITECTURE.md](docs/DAWG-CLOTHING-ARCHITECTURE.md).
 
+## Native iOS and Android apps
+
+The storefront is also packaged as native iOS and Android apps with Capacitor (`android/`, `ios/`). They add offline catalogue caching, durable bag storage, deep-link auth, in-app account deletion and native polish. See **[docs/NATIVE-APP.md](docs/NATIVE-APP.md)** for setup, the required Supabase redirect URLs, CI builds and store-release steps.
+
 ## Local development
 
-Requirements: Node.js 20.19+ or 22.12+ and npm.
+Requirements: Node.js 24+ and npm (Capacitor CLI 9 requires Node 24).
 
 1. Install dependencies: `npm install`.
 2. Copy `.env.example` to `.env.local`.
