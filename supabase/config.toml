@@ -1,0 +1,5 @@
+project_id = "dawg"
+
+# Read-only status for Orion Ventures; it checks its own token.
+[functions.orion-status]
+verify_jwt = false
